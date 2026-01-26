@@ -1,0 +1,96 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Helper functions
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+    
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+    
+    function isMentor() {
+      return isAuthenticated() && getUserData().role == 'mentor';
+    }
+    
+    function isBeginner() {
+      return isAuthenticated() && getUserData().role == 'beginner';
+    }
+    
+    // Users collection
+    match /users/{userId} {
+      // Anyone authenticated can read user profiles
+      allow read: if isAuthenticated();
+      
+      // Users can only create/update their own profile
+      allow create: if isOwner(userId) && 
+                      request.resource.data.role in ['beginner', 'mentor'] &&
+                      request.resource.data.email == request.auth.token.email;
+      
+      allow update: if isOwner(userId) &&
+                      // Cannot change role after creation
+                      request.resource.data.role == resource.data.role &&
+                      // Cannot change email
+                      request.resource.data.email == resource.data.email;
+      
+      // Only the user can delete their own profile
+      allow delete: if isOwner(userId);
+    }
+    
+    // Project Requests collection
+    match /projectRequests/{requestId} {
+      // Anyone authenticated can read project requests
+      allow read: if isAuthenticated();
+      
+      // Only beginners can create project requests
+      allow create: if isBeginner() &&
+                      request.resource.data.createdBy == request.auth.uid &&
+                      request.resource.data.status == 'open' &&
+                      request.resource.data.matchedMentorId == null;
+      
+      // Creator can update their own request (edit details, close request)
+      // Mentors can update to match with request
+      allow update: if (
+        // Creator updating their own request
+        (isOwner(resource.data.createdBy) && 
+         request.resource.data.createdBy == resource.data.createdBy &&
+         request.resource.data.matchedMentorId == resource.data.matchedMentorId) ||
+        
+        // Mentor accepting/matching with request
+        (isMentor() && 
+         resource.data.status == 'open' &&
+         request.resource.data.status == 'matched' &&
+         request.resource.data.matchedMentorId == request.auth.uid &&
+         // Cannot change other fields when matching
+         request.resource.data.createdBy == resource.data.createdBy &&
+         request.resource.data.title == resource.data.title &&
+         request.resource.data.description == resource.data.description)
+      );
+      
+      // Only creator can delete their request
+      allow delete: if isOwner(resource.data.createdBy);
+    }
+    
+    // Messages collection
+    match /messages/{messageId} {
+      // Users can read messages in threads they're part of
+      allow read: if isAuthenticated() && 
+                    (request.auth.uid in resource.data.participants);
+      
+      // Users can create messages in threads they're part of
+      allow create: if isAuthenticated() &&
+                      request.resource.data.senderId == request.auth.uid &&
+                      request.auth.uid in request.resource.data.participants &&
+                      request.resource.data.participants.size() == 2;
+      
+      // Messages cannot be updated or deleted (immutable)
+      allow update, delete: if false;
+    }
+  }
+}
